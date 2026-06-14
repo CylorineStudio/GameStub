@@ -7,6 +7,7 @@
 
 import Foundation
 import AppKit
+import MessageProtocol
 
 func log(_ message: String, error: Bool = false) {
     fputs("[GameStub Launcher] \(message)\n", error ? stderr : stdout)
@@ -80,47 +81,29 @@ func startSocket() -> Int32 {
     }
     log("UDS connection accepted")
     
-    var lastMessages: [String] = []
-    var exitCode: Int32?
+    var reader = SocketReader(fd: clientSocket)
     
     while true {
-        var buffer: [UInt8] = .init(repeating: 0, count: 16384)
-        let bytesRead = read(clientSocket, &buffer, buffer.count)
-        if bytesRead > 0 {
-            if buffer[0] <= 1 {
-                if let message: String = .init(bytes: buffer[1..<bytesRead], encoding: .utf8) {
-                    if lastMessages.count >= 10 {
-                        lastMessages.removeFirst()
-                    }
-                    lastMessages.append(message)
-                    let stream: UnsafeMutablePointer<FILE> = buffer[0] == 0 ? stdout : stderr
-                    fputs(message, stream)
-                    fflush(stream)
-                } else {
-                    log("Failed to decode UTF-8 message (bytesRead=\(bytesRead))", error: true)
-                }
-            } else if buffer[0] == 0xFF {
-                let exitCodeSize: Int = MemoryLayout<Int32>.size
-                guard bytesRead >= 1 + exitCodeSize else {
-                    log("Incomplete exit code message (bytesRead=\(bytesRead))", error: true)
-                    return 1
-                }
-                var decodedExitCode: Int32 = 0
-                withUnsafeMutableBytes(of: &decodedExitCode) { destination in
-                    destination.copyBytes(from: buffer[1..<(1 + exitCodeSize)])
-                }
-                exitCode = decodedExitCode
-            }
-        } else if bytesRead == 0 {
-            guard let exitCode else {
-                log("JVM holder terminated unexpectedly (unexpected socket EOF)", error: true)
-                return 1
-            }
-            log("Game exited with exit code \(exitCode)")
-            return exitCode
-        } else {
-            perror("read")
+        let message: Message
+        do {
+            message = try .decode(from: &reader)
+        } catch {
+            log("Message decode failed: \(error.localizedDescription)", error: true)
             return 1
+        }
+        
+        switch message {
+        case .stdout(let content):
+            _ = content.withUnsafeBytes { fwrite($0.baseAddress, 1, $0.count, stdout) }
+            fflush(stdout)
+        case .stderr(let content):
+            _ = content.withUnsafeBytes { fwrite($0.baseAddress, 1, $0.count, stderr) }
+            fflush(stderr)
+        case .exit(let code):
+            log("Game exited with exit code \(code)")
+            return code
+        default:
+            log("Unexpected message: \(message)", error: true)
         }
     }
 }
@@ -149,7 +132,7 @@ let (socketPath, serverSocket) = makeServerSocket()
 log("Listening for UDS connections: \(socketPath)")
 listen(serverSocket, 1)
 
-var runnerArguments: [String] = [
+var runnerArguments = [
     "--holder",
     "--working-directory", FileManager.default.currentDirectoryPath,
     "--socket-path", socketPath,
@@ -158,7 +141,7 @@ var runnerArguments: [String] = [
 
 #if DEBUG_PROCESS_LAUNCH
 
-let process: Process = .init()
+let process = Process()
 process.executableURL = appBundleURL.appending(path: "Contents/MacOS/runner")
 process.arguments = runnerArguments
 process.currentDirectoryURL = .init(filePath: FileManager.default.currentDirectoryPath)
