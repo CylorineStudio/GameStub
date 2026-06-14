@@ -7,6 +7,7 @@
 
 import Foundation
 import AppKit
+import MessageProtocol
 
 if CommandLine.arguments.count == 1 {
     let alert: NSAlert = .init()
@@ -87,14 +88,14 @@ func connectSocket(at path: String) -> Int32? {
     return sockfd
 }
 
-func send(data: Data, to sockfd: Int32, type: UInt8, queue: DispatchQueue, completion: (@Sendable () -> Void)? = nil) {
-    let payload: Data = [type] + data
+func send(_ message: Message, to sockfd: Int32, queue: DispatchQueue, completion: (@Sendable () -> Void)? = nil) {
+    let data = message.encoded()
     queue.async {
-        payload.withUnsafeBytes {
+        data.withUnsafeBytes {
             let base = $0.baseAddress?.assumingMemoryBound(to: UInt8.self)
-            var written: Int = 0
-            while written < payload.count {
-                let rc = write(sockfd, base! + written, payload.count - written)
+            var written = 0
+            while written < data.count {
+                let rc = write(sockfd, base! + written, data.count - written)
                 if rc <= 0 { break }
                 written += rc
             }
@@ -107,9 +108,11 @@ func handlePipe(_ pipe: Pipe, to sockfd: Int32, error: Bool, queue: DispatchQueu
     let handle: FileHandle = pipe.fileHandleForReading
     DispatchQueue.global().async {
         while true {
-            let data: Data = handle.availableData
+            let data = handle.availableData
             if data.isEmpty { break }
-            send(data: data, to: sockfd, type: error ? 1 : 0, queue: queue)
+            
+            let message: Message = error ? .stderr(content: data) : .stdout(content: data)
+            send(message, to: sockfd, queue: queue)
         }
     }
 }
@@ -145,8 +148,7 @@ if holder {
     process.standardError = errorPipe
     
     process.terminationHandler = { process in
-        let data: Data = withUnsafeBytes(of: process.terminationStatus) { Data($0) }
-        send(data: data, to: sockfd, type: 0xFF, queue: socketQueue) {
+        send(.exit(code: process.terminationStatus), to: sockfd, queue: socketQueue) {
             exit(process.terminationStatus)
         }
     }

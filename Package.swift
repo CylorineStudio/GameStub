@@ -10,10 +10,18 @@ let package = Package(
     ],
     products: [
         .executable(name: "runner", targets: ["Runner"]),
-        .executable(name: "launcher", targets: ["Launcher"])
+        .executable(name: "launcher", targets: ["Launcher"]),
+        .library(name: "MessageProtocol", targets: ["MessageProtocol"])
     ],
     targets: [
-        .executableTarget(name: "Runner"),
-        .executableTarget(name: "Launcher")
+        .executableTarget(
+            name: "Runner",
+            dependencies: ["MessageProtocol"]
+        ),
+        .executableTarget(
+            name: "Launcher",
+            dependencies: ["MessageProtocol"]
+        ),
+        .target(name: "MessageProtocol")
     ]
 )
